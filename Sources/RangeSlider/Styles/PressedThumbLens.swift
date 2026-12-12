@@ -23,9 +23,7 @@ struct PressedThumbLens: AnimatableModifier {
 
     @AnimatableIgnored var isEnabled: Bool
     @AnimatableIgnored var isDark: Bool
-    @AnimatableIgnored var normalSize: CGSize
-    @AnimatableIgnored var pressedSize: CGSize
-    @AnimatableIgnored var stretchMetrics: ThumbStretch?
+    @AnimatableIgnored var metrics: RangeSliderMetrics
 
     /// How far the effect may reach outside the thumb, and so how much canvas
     /// the style has to leave around the track.
@@ -36,23 +34,33 @@ struct PressedThumbLens: AnimatableModifier {
     @AnimatableIgnored var bodyGain: CGFloat
 
     func body(content: Content) -> some View {
-        let pressed = CGSize(
-            width: normalSize.width + (pressedSize.width - normalSize.width) * progress,
-            height: normalSize.height + (pressedSize.height - normalSize.height) * progress
-        )
-        let size = stretchMetrics?.apply(pressed, stretch) ?? pressed
+        let size = metrics.size(progress: progress, stretch: stretch)
 
         content.layerEffect(
-            ShaderLibrary.bundle(.module).rangeSliderThumbLens(
-                .float2(center.x, center.y),
-                .float2(size.width, size.height),
-                .float(tintSide),
-                .float(progress),
-                .float(isDark ? 1 : 0),
-                .float(bodyGain)
-            ),
+            shader(size: size),
             maxSampleOffset: sampleOffset,
             isEnabled: isEnabled && progress > 0
         )
+    }
+
+    private func shader(size: CGSize) -> Shader {
+        #if os(iOS)
+        ShaderLibrary.bundle(.module).rangeSliderIOSLens(
+            .float2(center.x, center.y),
+            .float2(size.width, size.height),
+            .float(progress),
+            .float(isDark ? 1 : 0),
+            .float(LiquidGlassSliderStyle.usesIOS27Appearance ? 1 : 0)
+        )
+        #else
+        ShaderLibrary.bundle(.module).rangeSliderThumbLens(
+            .float2(center.x, center.y),
+            .float2(size.width, size.height),
+            .float(tintSide),
+            .float(progress),
+            .float(isDark ? 1 : 0),
+            .float(bodyGain)
+        )
+        #endif
     }
 }

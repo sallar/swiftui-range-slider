@@ -1,26 +1,26 @@
 import SwiftUI
 
-/// The iOS 26 look: a Liquid Glass thumb that grows under the finger, turns
+/// The iOS 26 and 27 look: a Liquid Glass thumb that grows under the finger, turns
 /// into clear glass that refracts the track beneath it, and stretches along the
 /// direction of travel.
 @available(iOS 26.0, macOS 26.0, *)
 struct LiquidGlassSliderStyle: RangeSliderStyle {
+    static var usesIOS27Appearance: Bool {
+        if #available(iOS 27, *) { return true }
+        return false
+    }
+
     var metrics: RangeSliderMetrics {
         RangeSliderMetrics(
             thumbSize: CGSize(width: 37, height: 24),
-            pressedThumbSize: CGSize(width: 56, height: 38),
+            pressedThumbSize: CGSize(width: 172.0 / 3, height: 112.0 / 3),
             trackHeight: 17.0 / 3,
             controlHeight: 35,
             canvasHeight: 58,
             valueLabelSpacing: 8,
-            pressAnimation: .smooth(duration: 0.25),
-            stretch: ThumbStretch(
-                maxStretch: 0.22,
-                referenceSpeed: 1200,
-                speedSmoothing: 0.6,
-                verticalRatio: 0.6,
-                spring: .spring(duration: 0.25, bounce: 0.5)
-            ),
+            pressAnimation: .spring(response: 0.215, dampingFraction: 0.61),
+            releaseAnimation: .spring(response: 0.43, dampingFraction: 0.73),
+            stretch: ThumbStretch(isDirectional: !Self.usesIOS27Appearance),
             jumpsToPress: false,
             marksSteps: false,
             drawsLabel: false,
@@ -33,7 +33,11 @@ struct LiquidGlassSliderStyle: RangeSliderStyle {
     }
 
     func thumb(_ configuration: RangeSliderThumbConfiguration) -> some View {
-        LiquidGlassThumb(configuration: configuration)
+        LiquidGlassThumb(
+            progress: configuration.isPressed ? 1 : 0,
+            stretch: configuration.stretch,
+            metrics: metrics
+        )
     }
 }
 
@@ -53,28 +57,28 @@ private struct LiquidGlassTrack: View {
         rails
             .frame(width: size.width, height: size.height)
             .padding(.horizontal, Self.lensCanvasInset)
+            .padding(.vertical, Self.shadowInset)
+            // Apply the lens once to the complete rail, including its ticks.
+            // Separate layers would each add a rim, body and shadow.
+            .compositingGroup()
             .modifier(
                 PressedThumbLens(
                     center: CGPoint(
                         x: configuration.activeThumbX + Self.lensCanvasInset,
-                        y: size.height / 2
+                        y: size.height / 2 + Self.shadowInset
                     ),
                     tintSide: configuration.selectedSide,
                     progress: configuration.pressProgress,
                     stretch: configuration.stretch,
                     isEnabled: !reduceTransparency,
                     isDark: colorScheme == .dark,
-                    normalSize: metrics.thumbSize,
-                    pressedSize: metrics.pressedThumbSize,
-                    stretchMetrics: metrics.stretch,
+                    metrics: metrics,
                     sampleOffset: CGSize(width: Self.lensCanvasInset, height: 30),
                     bodyGain: 1
                 )
             )
-            // The horizontal padding above only exists to give the lens room to
-            // render. Clamping back to the control's own width keeps that extra
-            // canvas out of the layout, so the enclosing ZStack is not widened
-            // and re-centered.
+            // Keep the extra canvas for the lens and shadow out of layout
+            // and hit testing.
             .frame(width: size.width, height: size.height)
     }
 
@@ -87,10 +91,10 @@ private struct LiquidGlassTrack: View {
             Capsule()
                 .fill(.tint)
                 .frame(
-                    width: max(configuration.upperX - configuration.lowerX, metrics.trackHeight),
+                    width: max(configuration.upperX - configuration.lowerX, 0),
                     height: metrics.trackHeight
                 )
-                .offset(x: configuration.lowerX - metrics.trackHeight / 2)
+                .offset(x: configuration.lowerX)
 
             // Ticks sit below the track and keep the same color on both sides
             // of the selection, so the thumbs pass over them. They are drawn
@@ -116,6 +120,7 @@ private struct LiquidGlassTrack: View {
 
     /// How much room the lens needs on either side of the track to render.
     static let lensCanvasInset: CGFloat = 44
+    static let shadowInset: CGFloat = 10
 
     static let tickDiameter: CGFloat = (17.0 / 3) / 2
     /// The gap between the bottom of the track and the top of a tick.
@@ -126,18 +131,23 @@ private struct LiquidGlassTrack: View {
 // MARK: - Thumb
 
 @available(iOS 26.0, macOS 26.0, *)
+@Animatable
 private struct LiquidGlassThumb: View {
-    var configuration: RangeSliderThumbConfiguration
+    var progress: CGFloat
+    var stretch: CGFloat
+    @AnimatableIgnored var metrics: RangeSliderMetrics
 
+    @AnimatableIgnored
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
+        let size = metrics.size(progress: progress, stretch: stretch)
         Capsule()
             .fill(.white)
             // While the thumb is held, the glass lens drawn over the track
             // stands in for it.
-            .opacity(configuration.isPressed && !reduceTransparency ? 0 : 1)
-            .frame(width: configuration.size.width, height: configuration.size.height)
-            .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+            .opacity(reduceTransparency ? 1 : 1 - min(max(progress, 0), 1))
+            .frame(width: size.width, height: size.height)
+            .shadow(color: .black.opacity(0.125), radius: 5.2, y: 1.25)
     }
 }

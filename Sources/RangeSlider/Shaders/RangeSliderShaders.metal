@@ -208,3 +208,146 @@ static half4 sourceOver(half4 foreground, half4 background) {
 
     return mix(result, lens, half(coverage));
 }
+
+// MARK: - iOS slider
+
+static half4 whiteLight(float amount) {
+    return half4(half(saturate(amount)));
+}
+
+static half4 shade(float amount) {
+    return half4(0.0h, 0.0h, 0.0h, half(saturate(amount)));
+}
+
+static float bell(float x) {
+    return exp(-x * x);
+}
+
+// The track is a premultiplied layer, transparent above and below the rail.
+// Use all three coverages for dispersion so a blue ray remains visible even
+// when the green ray has already left the track.
+static half4 sampleGlass(SwiftUI::Layer layer, float2 point, float2 offset, float dispersion) {
+    const half4 middle = layer.sample(point + offset);
+    if (dispersion <= 0.0 || dot(offset, offset) < 0.01) {
+        return middle;
+    }
+    const half4 red = layer.sample(point + offset * (1.0 - dispersion));
+    const half4 blue = layer.sample(point + offset * (1.0 + dispersion));
+    const half3 rgb = half3(red.r, middle.g, blue.b);
+    return half4(rgb, max(max(rgb.r, rgb.g), max(rgb.b, (red.a + middle.a + blue.a) / 3.0h)));
+}
+
+[[ stitchable ]] half4 rangeSliderIOSLens(
+    float2 position,
+    SwiftUI::Layer layer,
+    float2 center,
+    float2 size,
+    float progress,
+    float isDark,
+    float modern
+) {
+    const half4 source = layer.sample(position);
+    const float2 p = position - center;
+    const float2 halfSize = size * 0.5;
+    const float amount = saturate(progress);
+    if (any(abs(p) > halfSize + float2(20.0, 24.0))) {
+        return source;
+    }
+
+    // Smooth the join between the flat span and the two circular caps.
+    // The blend follows the radius as the thumb stretches.
+    const float radius = halfSize.y;
+    const float axis = max(halfSize.x - radius, 0.0);
+    const float x = abs(p.x) - axis;
+    const float width = radius * 0.60;
+    const float blend = saturate(1.0 - abs(x) / width);
+    const float2 ray = float2(sign(p.x) * (max(x, 0.0) + 0.25 * width * blend * blend), p.y);
+    const float lengthRay = length(ray);
+    const float2 normal = ray / max(lengthRay, 0.001);
+    const float2 uv = p / halfSize;
+    const float distance = lengthRay - radius + 0.22 * normal.y;
+    const float coverage = 1.0 - smoothstep(-0.2, 0.2, distance);
+
+    // The soft shadow falls well below the lifted thumb. In dark mode the
+    // older glass spills a small amount of light onto the surface instead.
+    const float shadow = capsuleDistance(p - float2(0, 6.5), halfSize);
+    const float spill = modern
+        ? bell(shadow / 6.0) * smoothstep(-0.2, 0.8, normal.y)
+        : bell(max(shadow + 6.0, 0.0) / 8.5);
+    const float contact = bell((distance - 0.25) / 0.52);
+    const float edge = mix(0.16, 0.24, abs(normal.x));
+    half4 outside = sourceOver(shade((1.0 - isDark) * mix(0.094, 0.074, modern) * spill
+                                    + modern * (edge * contact + 0.009 * bell(distance / 2.0))), source);
+    if (!modern) {
+        const half4 light = isDark ? half4(0.055h, 0.075h, 0.09h, 0.09h)
+                                  : half4(0.0h, 0.01h, 0.019h, 0.02h);
+        outside = sourceOver(light * half(spill), outside);
+    }
+    if (coverage == 0.0) {
+        return mix(source, outside, half(amount));
+    }
+
+    // A flat center keeps the actual tint boundary and ticks in place. The
+    // narrow rolled edge on 26 pulls the rail all the way around the rim.
+    // On 27 the path is shorter and the color split is barely visible.
+    const float depth = max(-distance, 0.0);
+    const float bevel = min(9.0, radius);
+    const float slope = saturate(1.0 - depth / bevel);
+    const float bend = bevel * slope * slope * mix(2.6, 1.12, modern)
+                     / (1.0 + depth * mix(0.75, 2.5, modern));
+    const float2 offset = -normal * min(bend, radius + 1.5);
+    const float dispersion = mix(0.22, 0.0264, modern);
+
+    // During pickup and release the rail comes into focus through the glass.
+    const float grazing = abs(normal.y);
+    const float focus = smoothstep(0.55, 1.0, amount);
+    // The brief overshoot on pickup also magnifies the rail. At rest
+    // through the lens it returns to almost its original thickness.
+    const float lift = clamp((progress - 1.0) * 2.8, 0.0, 0.25);
+    const float magnification = 0.02 + lift + 0.24 * amount * (1.0 - focus);
+    const float2 point = position - float2(0, p.y * magnification);
+    half4 rail = sampleGlass(layer, point, offset, dispersion);
+    if (depth < bevel) {
+        const float2 spread = float2(0, mix(1.45, 0.55, modern) * slope);
+        const half4 blurred = (layer.sample(point + offset + spread)
+                             + layer.sample(point + offset - spread)) * 0.5h;
+        rail = mix(rail, blurred, half(mix(0.48, 0.26, modern) * slope));
+        if (!modern) {
+            rail *= half(1.0 - 0.83 * grazing * slope);
+        }
+    }
+    if (focus < 1.0) {
+        const float blur = 1.8 * (1.0 - focus);
+        const float2 dx = float2(blur, 0), dy = float2(0, blur);
+        const half4 soft = (layer.sample(point + offset + dx) + layer.sample(point + offset - dx)
+                          + layer.sample(point + offset + dy) + layer.sample(point + offset - dy)) * 0.25h;
+        rail = mix(rail, soft, half((1.0 - focus) * 0.8));
+        // The tint disappears under the opaque thumb before it shrinks.
+        rail *= half(mix(smoothstep(0.35, 0.95, amount), 1.0, smoothstep(0.35, 0.95, abs(uv.x))));
+    }
+
+    const float top = modern
+        ? bell((uv.y + 0.48) / 0.29) + 0.43 * bell((uv.y + 0.89) / 0.17)
+        : bell((uv.y + 0.92) / 0.43);
+    const float cap = smoothstep(0.48, 0.95, abs(uv.x));
+    const float wash = mix(0.03 + 0.12 * top + 0.065 * cap * (1.0 - smoothstep(-0.5, 0.35, uv.y)),
+                           0.09 * top, modern);
+    const half4 body = isDark ? whiteLight(0.05 - 0.018 * top) : shade(wash);
+    half4 lens = sourceOver(whiteLight(0.052), sourceOver(rail, body));
+    lens.rgb = min(lens.rgb + rail.rgb * 0.035h, half3(lens.a));
+    const float line = bell((depth - 0.35) / 0.45);
+    if (modern) {
+        const float side = bell((abs(uv.x) - 0.83) / 0.19);
+        lens = sourceOver(shade(side * mix(0.022, 0.16, isDark)), lens);
+        const float sheen = grazing * (line * 0.16 + 0.052 * bell(depth / 3.0));
+        lens = sourceOver(whiteLight(sheen * mix(0.4, 1.0, isDark)), lens);
+    } else {
+        // The narrow reflection along the top follows the tint boundary.
+        const float topRim = line * smoothstep(0.1, 0.9, -normal.y);
+        const half4 reflection = layer.sample(float2(position.x, center.y));
+        lens = sourceOver(reflection * half(topRim * mix(0.24, 0.055, isDark)), lens);
+        const float bounce = smoothstep(-0.2, 0.9, normal.y);
+        lens = sourceOver(whiteLight(bounce * line * 0.23), lens);
+    }
+    return mix(mix(source, outside, half(amount)), lens, half(coverage * smoothstep(0.0, 0.5, amount)));
+}

@@ -51,6 +51,7 @@ struct RangeSliderMetrics {
 
     /// How a thumb grows and shrinks as it is pressed and released.
     var pressAnimation: Animation
+    var releaseAnimation: Animation? = nil
 
     /// How the thumb deforms with the speed of the drag, or `nil` on platforms
     /// where it does not deform at all.
@@ -71,6 +72,16 @@ struct RangeSliderMetrics {
 
     /// How the minimum and maximum value labels are drawn.
     var valueLabelStyle: ValueLabelStyle
+
+    /// Interpolate the lift and deformation separately so the opaque knob
+    /// and the glass stay aligned even when a drag starts during pickup.
+    func size(progress: CGFloat, stretch amount: CGFloat) -> CGSize {
+        let lifted = CGSize(
+            width: thumbSize.width + (pressedThumbSize.width - thumbSize.width) * progress,
+            height: thumbSize.height + (pressedThumbSize.height - thumbSize.height) * progress
+        )
+        return stretch?.apply(lifted, amount) ?? lifted
+    }
 }
 
 /// How a platform draws the labels at either end of the track.
@@ -100,26 +111,24 @@ enum ValueLabelStyle {
 /// wider capsule also reads as a shorter one.
 @available(iOS 18.0, macOS 26.0, *)
 struct ThumbStretch {
-    /// The widest the thumb stretches, as a fraction of its resting width.
-    var maxStretch: CGFloat
+    /// On iOS 26, moving toward the minimum squeezes the thumb. On 27
+    /// either direction lengthens it.
+    var isDirectional: Bool
 
-    /// The thumb speed, in points per second, that stretches it the full
-    /// `maxStretch`.
-    var referenceSpeed: CGFloat
+    let pickupDuration = Duration.milliseconds(140)
+    let tracking = Animation.spring(response: 0.16, dampingFraction: 0.9)
+    let trailing = Animation.spring(response: 0.29, dampingFraction: 0.85)
 
-    /// How much of each new speed measurement to take, smoothing out the jitter
-    /// between individual drag events.
-    var speedSmoothing: CGFloat
-
-    /// How much of the stretch is paid back in height.
-    var verticalRatio: CGFloat
-
-    var spring: Animation
+    func amount(separation: CGFloat) -> CGFloat {
+        // Ignore small corrections and saturate before the capsule gets flat.
+        let amount = min(max(abs(separation) - 1.8, 0) / 120, 0.10)
+        return isDirectional && separation < 0 ? -amount : amount
+    }
 
     func apply(_ size: CGSize, _ stretch: CGFloat) -> CGSize {
         CGSize(
             width: size.width * (1 + stretch),
-            height: size.height * (1 - stretch * verticalRatio)
+            height: size.height / (1 + stretch)
         )
     }
 }
@@ -160,11 +169,10 @@ struct RangeSliderTrackConfiguration {
 /// The size and state of a single thumb.
 @available(iOS 18.0, macOS 26.0, *)
 struct RangeSliderThumbConfiguration {
-    /// The size the control has resolved for this thumb, with the press and any
-    /// stretch already applied.
+    /// The target size before deformation.
     var size: CGSize
-
     var isPressed: Bool
+    var stretch: CGFloat
 }
 
 // MARK: - Resolution

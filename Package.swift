@@ -17,6 +17,7 @@ let package = Package(
             resources: [
                 .process("Shaders")
             ]
-        )
+        ),
+        .testTarget(name: "RangeSliderTests", dependencies: ["RangeSlider"])
     ]
 )

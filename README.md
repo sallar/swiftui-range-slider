@@ -1,51 +1,24 @@
 # RangeSlider
 
-A SwiftUI range slider that looks and feels like the system `Slider` on the OS it is running on — same metrics, ticks, value labels, tint behavior, and the same Liquid Glass thumb that turns clear while you drag it on iOS 26 and macOS 26. On iOS 18 it wears that OS's own look instead, down to the gray of the track and the shadow under the knob.
+A SwiftUI slider with two thumbs for selecting a `ClosedRange<Double>` on iOS and macOS. Drag either thumb to change one end of the range. On iOS 26 and later, a Metal shader recreates the system slider’s Liquid Glass using public SwiftUI APIs.
 
-SwiftUI (and UIKit, and AppKit) only ship a single-thumb slider. `RangeSlider` fills that gap with two thumbs for selecting a closed range.
-
-![A RangeSlider being dragged: the thumb morphs into clear glass that refracts the track beneath it](Documentation/drag.gif)
-
-### iOS
-
-| Light | Dark |
+| iOS 26 | iOS 27 |
 | --- | --- |
-| ![RangeSlider in light appearance, showing a plain slider, one with value labels, and one with tick marks](Documentation/showcase-light.png) | ![The same three sliders in dark appearance](Documentation/showcase-dark.png) |
+| ![Both thumbs moving on iOS 26. The glass narrows on leftward drags and picks up blue around the rim.](Documentation/drag-ios26.gif) | ![Both thumbs moving on iOS 27. The glass stretches in either direction and has a more neutral rim.](Documentation/drag.gif) |
 
-### macOS
+These Simulator recordings play at half speed. Watch the upper thumb as it moves left. On iOS 26 it narrows and the blue track wraps around the rim. On iOS 27 it widens in either direction and the rim stays more neutral.
 
-The example app puts the system `Slider` directly above a `RangeSlider` in every configuration:
+## Quick start
 
-| Light | Dark |
-| --- | --- |
-| ![The system Slider above a RangeSlider on macOS, in light appearance](Documentation/macos-light.png) | ![The same comparison in dark appearance](Documentation/macos-dark.png) |
+In Xcode, add `https://github.com/sallar/swiftui-range-slider.git` as a package dependency and link the `RangeSlider` product.
 
-## Requirements
-
-- iOS 18.0+ or macOS 26.0+
-- Swift 6.2+ / Xcode 26+
-
-On iOS 26 the control wears Liquid Glass; on iOS 18 it wears the look that OS
-draws its own slider with — an opaque knob on a thin track, no growth under the
-finger, no glass. The initializers that take ticks are the one exception to the
-iOS 18 floor: they are gated on iOS 26, which is the SDK that introduced
-`SliderTick`, and where the system slider first drew ticks at all.
-
-The package can be added to a macOS 15 target; the control is gated on macOS 26.
-
-## Installation
-
-Add the package to your project with Swift Package Manager:
+For Swift Package Manager, add the package to `Package.swift` and include `.product(name: "RangeSlider", package: "swiftui-range-slider")` in your target’s dependencies.
 
 ```swift
-dependencies: [
-    .package(url: "https://github.com/sallar/swiftui-range-slider.git", from: "1.0.0")
-]
+.package(url: "https://github.com/sallar/swiftui-range-slider.git", from: "1.2.0")
 ```
 
-Then add `RangeSlider` as a dependency of your target.
-
-## Usage
+The default bounds are `0...1`. Bind the slider to a single range.
 
 ```swift
 import SwiftUI
@@ -60,40 +33,50 @@ struct ContentView: View {
 }
 ```
 
-With custom bounds, stepping, and an editing callback:
+### Requirements
+
+- Swift 6.2 or later and Xcode 26 or later
+- iOS 18 or later, or macOS 26 or later
+- Tick marks require iOS 26 or macOS 26
+
+The package can be added to a macOS 15 target. Guard uses of `RangeSlider` with `if #available(macOS 26, *)` in that case.
+
+## Examples
+
+### Bounds, steps, and tint
+
+Use `in:` for the full range and `step:` for the distance between values. The editing callback fires when a drag begins and ends. The binding updates throughout the drag, even while the glass is settling.
 
 ```swift
-RangeSlider(range: $priceRange, in: 0...500, step: 10) { editing in
-    print(editing ? "began editing" : "ended editing")
+@State private var price = 100.0...400.0
+
+var body: some View {
+    RangeSlider(range: $price, in: 0...500, step: 10) { editing in
+        print(editing ? "Began editing" : "Ended editing")
+    }
+    .tint(.orange)
 }
 ```
 
 ### Tick marks
 
-Ticks need iOS 26 or macOS 26: they are described with SwiftUI's own
-`SliderTick`, which is the type the system slider gained them with.
-
-The initializers mirror `Slider`, so ticks are described the same way. Pass a
-`tick` closure to mark step values:
+Use SwiftUI’s `SliderTick` to mark every step. Both thumbs snap to the marked values.
 
 ```swift
 RangeSlider(range: $rating, in: 0...10, step: 1, tick: { SliderTick($0) })
 ```
 
-Or list the ticks yourself, with or without a step:
+You can also list the allowed positions individually.
 
 ```swift
-RangeSlider(range: $range, in: 0...1) {
+RangeSlider(range: $position) {
     SliderTick(0.25)
     SliderTick(0.5)
     SliderTick(0.75)
 }
 ```
 
-Ticks constrain the values the thumbs can take: a slider with ticks only comes
-to rest on one of them, the same way the system control behaves.
-
-### Minimum and maximum value labels
+### Value labels
 
 ```swift
 RangeSlider(
@@ -104,56 +87,32 @@ RangeSlider(
 )
 ```
 
-A `label` may also be passed, in the same position as on `Slider`. It is drawn
-ahead of the control on macOS and left undrawn on iOS — on both platforms it
-names the control for VoiceOver — which is what the system slider does on each.
+Pass a `Text` view as the optional `label` to name the control for VoiceOver. macOS also displays it before the slider.
 
-### Tint
+## Compare with the system slider
 
-The slider follows the environment's tint:
+Open [RangeSliderExample.xcodeproj](Example/RangeSliderExample.xcodeproj) in Xcode and run it on iOS or macOS. Each pair shows SwiftUI’s `Slider` above `RangeSlider`. Switch appearances or turn on layout outlines to compare their sizes.
 
-```swift
-RangeSlider(range: $range)
-    .tint(.orange)
-```
+| iOS 26.5 · Dark | iOS 27 · Light |
+| --- | --- |
+| ![Dark iOS comparison with the upper range thumb held, followed by value labels, step ticks, custom ticks, and an orange tint.](Documentation/showcase-dark.png) | ![Light iOS comparison with the lower range thumb held and the same four configurations.](Documentation/showcase-light.png) |
 
-## Behavior
+| macOS · Light | macOS · Dark |
+| --- | --- |
+| ![System and range sliders in light appearance on macOS.](Documentation/macos-light.png) | ![System and range sliders in dark appearance on macOS.](Documentation/macos-dark.png) |
 
-- Dragging anywhere on the track grabs the nearest thumb; when the thumbs overlap, the first direction of movement decides which one moves.
-- On macOS, pressing the track also carries the nearest knob to the pointer, the way every other macOS slider behaves. On iOS a press only picks a thumb up.
-- Thumbs clamp against each other — the lower bound can never exceed the upper bound.
-- Both thumbs are individually accessible with VoiceOver adjustable actions, stepping tick by tick where there are ticks.
+## Interaction and accessibility
 
-## How each OS is drawn
+- Drag anywhere on the track to move the nearest thumb. On macOS, clicking the track also moves that thumb to the pointer.
+- The thumbs can meet but cannot cross. When they overlap, drag left to move the lower bound or right to move the upper bound.
+- VoiceOver exposes the minimum and maximum as separate adjustable values. With ticks, each adjustment moves to the next tick.
+- Reduce Transparency keeps the pressed thumb opaque. On iOS 18, the slider always uses a circular, opaque thumb.
 
-Everything that differs between platforms and OS versions lives behind a single
-internal `RangeSliderStyle`: the metrics, the track, and the thumb. The control
-itself only does arithmetic — positions, values, gestures and accessibility — so
-a look is a conformance rather than a thicket of `#if` in the middle of the
-control. Which platform's slider to imitate is settled when the package is
-compiled; which of that platform's looks to wear is settled at runtime, so one
-binary built against the iOS 26 SDK draws the right slider on both.
+## How the glass works
 
-| | iOS 26 | iOS 18 | macOS 26 |
-| --- | --- | --- | --- |
-| Thumb | 37 × 24 capsule, grows to 56 × 38 under the finger | 27 pt circle, same size held | 20 × 16 capsule, grows to 24 × 20 under the pointer |
-| Track | 5.67 pt, stopping short of the ends | 4 pt, reaching the ends | 6 pt |
-| Held thumb | clear glass, stretching with the speed of the drag | unchanged | clear glass, no stretch |
-| Stepped slider | marked only where ticks are given | never marked, as iOS 18 has no ticks | every step marked, as macOS does |
-| Label | undrawn | undrawn | drawn ahead of the control |
-| Pressing the track | picks up the nearest thumb | picks up the nearest thumb | carries the nearest knob to the pointer |
+The [Metal shader](Sources/RangeSlider/Shaders/RangeSliderShaders.metal) samples the track and its ticks together. The center stays clear while the curved edge bends the track. Content behind the slider can show through the glass, but only the slider’s own track and ticks are refracted.
 
-The two Liquid Glass looks share one Metal shader, at the size and body their
-own control calls for. The iOS 18 look needs none of it: its measurements, its
-track gray, and the three-layer shadow under its knob were all read off the
-system slider at 3× and reproduced.
-
-## Example app
-
-`Example/RangeSliderExample.xcodeproj` is a single multiplatform app that runs on
-both macOS and iOS and puts the system `Slider` next to a `RangeSlider` in every
-configuration the package supports, with an appearance picker and a toggle that
-outlines what each control claims in the layout.
+On iOS 26 and later, [two springs](Sources/RangeSlider/RangeSlider.swift) follow the thumb’s travel at different speeds. Their separation controls how much the thumb stretches. When you pause or reach a bound, the springs catch up and the thumb returns to its resting shape. The slider picks the motion and rim lighting for the running iOS version automatically.
 
 ## License
 

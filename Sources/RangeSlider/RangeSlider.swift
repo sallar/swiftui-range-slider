@@ -26,7 +26,7 @@ import SwiftUI
 /// ```
 ///
 /// The control draws itself the way the OS it is running on draws its own
-/// slider: a Liquid Glass thumb on iOS 26 and macOS 26, and the opaque knob on a
+/// slider: a Liquid Glass thumb on iOS 26 and later and macOS 26, and the opaque knob on a
 /// thin track that iOS 18 wears.
 ///
 /// The initializers that take ticks are gated on iOS 26, which is the SDK that
@@ -42,12 +42,16 @@ public struct RangeSlider<Label: View, ValueLabel: View>: View {
     private let maximumValueLabel: ValueLabel
     private let onEditingChanged: (Bool) -> Void
 
+    @GestureState private var isDragging = false
     @State private var drag: DragState?
     @State private var lastDraggedThumb = Thumb.lower
-    @State private var stretch: CGFloat = 0
+    @State private var pickupDeadline: ContinuousClock.Instant?
+    @State private var travel: CGFloat = 0
+    @State private var trailingTravel: CGFloat = 0
 
     private let style = PlatformSliderStyle.current
     private var metrics: RangeSliderMetrics { style.metrics }
+    private var isPressed: Bool { drag != nil || pickupDeadline != nil }
 
     init(
         range: Binding<ClosedRange<Double>>,
@@ -99,36 +103,52 @@ public struct RangeSlider<Label: View, ValueLabel: View>: View {
             let lowerX = position(of: range.lowerBound, trackWidth: trackWidth)
             let upperX = position(of: range.upperBound, trackWidth: trackWidth)
             let midY = proxy.size.height / 2
-            let activeThumb = drag?.thumb ?? lastDraggedThumb
+            let activeThumb = lastDraggedThumb
+            let pressed = isPressed
+            let ticks = markedTicks(trackWidth: trackWidth)
+                .map { position(of: $0, trackWidth: trackWidth) }
+            let inset = metrics.thumbSize.width / 2
 
-            ZStack(alignment: .leading) {
-                style.track(
-                    RangeSliderTrackConfiguration(
-                        size: proxy.size,
-                        lowerX: lowerX,
-                        upperX: upperX,
-                        tickPositions: markedTicks(trackWidth: trackWidth)
-                            .map { position(of: $0, trackWidth: trackWidth) },
-                        activeThumbX: activeThumb == .lower ? lowerX : upperX,
-                        selectedSide: activeThumb == .lower ? 1 : -1,
-                        pressProgress: drag == nil ? 0 : 1,
-                        stretch: stretch
+            ThumbMotion(travel: travel, trailingTravel: trailingTravel) { offset, separation in
+                let stretch = metrics.stretch?.amount(separation: separation) ?? 0
+                let lower = activeThumb == .lower ? min(max(lowerX + offset, inset), upperX) : lowerX
+                let upper = activeThumb == .upper ? max(min(upperX + offset, inset + trackWidth), lowerX) : upperX
+                return ZStack(alignment: .leading) {
+                    style.track(
+                        RangeSliderTrackConfiguration(
+                            size: proxy.size,
+                            lowerX: lower,
+                            upperX: upper,
+                            tickPositions: ticks,
+                            activeThumbX: activeThumb == .lower ? lower : upper,
+                            selectedSide: activeThumb == .lower ? 1 : -1,
+                            pressProgress: pressed ? 1 : 0,
+                            stretch: stretch
+                        )
                     )
-                )
 
-                thumb(.lower)
-                    .position(x: lowerX, y: midY)
+                    thumb(.lower, stretch: activeThumb == .lower ? stretch : 0)
+                        .position(x: lower, y: midY)
 
-                thumb(.upper)
-                    .position(x: upperX, y: midY)
+                    thumb(.upper, stretch: activeThumb == .upper ? stretch : 0)
+                        .position(x: upper, y: midY)
+                }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
-            // The press and the stretch animate on different curves, so each is
-            // opened explicitly where its state changes. A blanket
-            // `.animation(_:value:)` here would override the stretch spring on
-            // the frame the press starts or ends.
             .contentShape(.rect)
             .gesture(dragGesture(trackWidth: trackWidth, lowerX: lowerX, upperX: upperX))
+            .onChange(of: isDragging) { _, isDragging in
+                // A parent scroll view can cancel a drag without onEnded.
+                if !isDragging { endDrag() }
+            }
+            .task(id: pickupDeadline) {
+                // A flick can end before the first few frames of pickup.
+                // Finish lifting the glass without delaying editing callbacks.
+                guard let deadline = pickupDeadline else { return }
+                try? await Task.sleep(until: deadline, clock: .continuous)
+                guard !Task.isCancelled else { return }
+                withAnimation(metrics.releaseAnimation) { pickupDeadline = nil }
+            }
         }
         // The style may need more room to draw than the control occupies. The
         // negative padding hands that room back to the layout.
@@ -152,11 +172,12 @@ public struct RangeSlider<Label: View, ValueLabel: View>: View {
 
     // MARK: - Thumb
 
-    private func thumb(_ thumb: Thumb) -> some View {
+    private func thumb(_ thumb: Thumb, stretch: CGFloat) -> some View {
         style.thumb(
             RangeSliderThumbConfiguration(
-                size: thumbSize(of: thumb),
-                isPressed: drag?.thumb == thumb
+                size: drag?.thumb == thumb ? metrics.pressedThumbSize : metrics.thumbSize,
+                isPressed: isPressed && lastDraggedThumb == thumb,
+                stretch: stretch
             )
         )
         .accessibilityElement()
@@ -165,16 +186,6 @@ public struct RangeSlider<Label: View, ValueLabel: View>: View {
         .accessibilityAdjustableAction { direction in
             adjust(thumb, direction)
         }
-    }
-
-    private func thumbSize(of thumb: Thumb) -> CGSize {
-        let base = drag?.thumb == thumb ? metrics.pressedThumbSize : metrics.thumbSize
-        // Only the thumb the press effect is tracking carries the squash and
-        // stretch, including while it settles after the drag ends.
-        guard let stretchMetrics = metrics.stretch,
-              thumb == (drag?.thumb ?? lastDraggedThumb)
-        else { return base }
-        return stretchMetrics.apply(base, stretch)
     }
 
     /// Steps a thumb to the next valid value. Ticks take precedence over the
@@ -204,10 +215,15 @@ public struct RangeSlider<Label: View, ValueLabel: View>: View {
 
     private func dragGesture(trackWidth: CGFloat, lowerX: CGFloat, upperX: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 0)
+            .updating($isDragging) { _, active, _ in active = true }
             .onChanged { gesture in
                 if drag == nil {
                     guard let thumb = pickThumb(for: gesture, lowerX: lowerX, upperX: upperX) else { return }
-                    lastDraggedThumb = thumb
+                    if lastDraggedThumb != thumb {
+                        travel = 0
+                        trailingTravel = 0
+                        lastDraggedThumb = thumb
+                    }
                     // Editing has begun before the press lands, so a caller
                     // watching the binding never sees a value change arrive
                     // ahead of it.
@@ -222,63 +238,38 @@ public struct RangeSlider<Label: View, ValueLabel: View>: View {
                         )
                     }
                     withAnimation(metrics.pressAnimation) {
+                        if let motion = metrics.stretch {
+                            pickupDeadline = .now + motion.pickupDuration
+                        }
                         drag = DragState(
                             thumb: thumb,
                             initialValue: value(of: thumb),
-                            lastFraction: fraction(of: value(of: thumb)),
-                            lastTime: gesture.time
+                            initialTravel: travel
                         )
                     }
                 }
                 guard let drag, trackWidth > 0 else { return }
                 let span = bounds.upperBound - bounds.lowerBound
                 let delta = Double(gesture.translation.width / trackWidth) * span
-                // The value has to track the pointer exactly. Only the stretch
-                // is allowed to spring, so this update opts out of the
-                // animation `updateStretch` opens below.
+                // Only the presentation follows a spring. The binding,
+                // clamping and editing callback stay synchronous.
                 setImmediately(drag.initialValue + delta, for: drag.thumb)
-                updateStretch(at: gesture.time, trackWidth: trackWidth)
-            }
-            .onEnded { _ in
-                if drag != nil {
-                    withAnimation(metrics.pressAnimation) { drag = nil }
-                    // Releasing drops the target to rest. The spring carries
-                    // its momentum through, which is what produces the smoosh.
-                    if let stretchMetrics = metrics.stretch {
-                        withAnimation(stretchMetrics.spring) { stretch = 0 }
-                    }
-                    onEditingChanged(false)
+                if let motion = metrics.stretch {
+                    // Follow actual travel so a pinned thumb settles even
+                    // while the finger keeps moving past the bound.
+                    let distance = fraction(of: value(of: drag.thumb)) - fraction(of: drag.initialValue)
+                    let target = drag.initialTravel + distance * trackWidth
+                    withAnimation(motion.tracking) { travel = target }
+                    withAnimation(motion.trailing) { trailingTravel = target }
                 }
             }
+            .onEnded { _ in endDrag() }
     }
 
-    /// Stretches the thumb along the direction of travel, in proportion to how
-    /// fast it is moving.
-    ///
-    /// The speed is measured from the thumb's own position rather than the
-    /// pointer's, so the thumb stays at rest once the value is pinned against a
-    /// bound or against the other thumb. Retargeting a bouncy spring every
-    /// event means a sudden stop leaves the spring with momentum it has to
-    /// spend, which compresses the capsule past its resting size before it
-    /// settles — the same read as the system control.
-    private func updateStretch(at time: Date, trackWidth: CGFloat) {
-        guard let stretchMetrics = metrics.stretch, var state = drag else { return }
-
-        let currentFraction = fraction(of: value(of: state.thumb))
-        let elapsed = max(time.timeIntervalSince(state.lastTime), 1.0 / 120.0)
-        let travelled = abs(currentFraction - state.lastFraction) * trackWidth
-        let speed = travelled / CGFloat(elapsed)
-
-        state.speed += (speed - state.speed) * stretchMetrics.speedSmoothing
-        state.lastFraction = currentFraction
-        state.lastTime = time
-
-        var immediate = Transaction()
-        immediate.disablesAnimations = true
-        withTransaction(immediate) { drag = state }
-
-        let target = min(state.speed / stretchMetrics.referenceSpeed, 1) * stretchMetrics.maxStretch
-        withAnimation(stretchMetrics.spring) { stretch = target }
+    private func endDrag() {
+        guard drag != nil else { return }
+        withAnimation(metrics.releaseAnimation ?? metrics.pressAnimation) { drag = nil }
+        onEditingChanged(false)
     }
 
     /// Picks the thumb nearest to where the drag started. When the thumbs
@@ -316,9 +307,7 @@ public struct RangeSlider<Label: View, ValueLabel: View>: View {
     private struct DragState {
         var thumb: Thumb
         var initialValue: Double
-        var lastFraction: CGFloat
-        var lastTime: Date
-        var speed: CGFloat = 0
+        var initialTravel: CGFloat
     }
 
     private enum Thumb {
@@ -358,6 +347,38 @@ public struct RangeSlider<Label: View, ValueLabel: View>: View {
         guard let step, step > 0 else { return value }
         return bounds.lowerBound + (((value - bounds.lowerBound) / step).rounded() * step)
     }
+}
+
+/// Follow the same travel with two independent springs. The first moves
+/// the rail and thumb together. The gap to the second measures signed speed
+/// and closes naturally when the finger stops, even without another event.
+/// Each needs its own view since an AnimatablePair shares one timing curve.
+@available(iOS 18.0, macOS 26.0, *)
+private struct ThumbMotion<Content: View>: View {
+    let travel: CGFloat
+    let trailingTravel: CGFloat
+    let content: (CGFloat, CGFloat) -> Content
+
+    var body: some View {
+        AnimatedDistance(distance: travel) { position in
+            AnimatedDistance(distance: trailingTravel) { tail in
+                content(position - travel, position - tail)
+            }
+        }
+    }
+}
+
+@available(iOS 18.0, macOS 26.0, *)
+private struct AnimatedDistance<Content: View>: View, Animatable {
+    var distance: CGFloat
+    let content: (CGFloat) -> Content
+
+    nonisolated var animatableData: CGFloat {
+        get { distance }
+        set { distance = newValue }
+    }
+
+    var body: some View { content(distance) }
 }
 
 /// How close together marked steps may sit before they stop being worth

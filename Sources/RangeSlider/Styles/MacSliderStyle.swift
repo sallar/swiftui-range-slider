@@ -64,9 +64,7 @@ private struct MacTrack: View {
                     stretch: configuration.stretch,
                     isEnabled: !reduceTransparency,
                     isDark: colorScheme == .dark,
-                    normalSize: metrics.thumbSize,
-                    pressedSize: metrics.pressedThumbSize,
-                    stretchMetrics: metrics.stretch,
+                    metrics: metrics,
                     sampleOffset: CGSize(width: Self.lensCanvasInset, height: 16),
                     bodyGain: 1.8
                 )
